@@ -1,0 +1,16 @@
+{
+  "name": "coramdeo-vault-rag",
+  "version": "1.0.0",
+  "description": "Coramdeo Vault RAG Obsidian Plugin",
+  "main": "main.js",
+  "scripts": {
+    "dev": "node esbuild.config.mjs",
+    "build": "node esbuild.config.mjs production"
+  },
+  "devDependencies": {
+    "@types/node": "^22.0.0",
+    "esbuild": "^0.21.0",
+    "obsidian": "latest",
+    "typescript": "^5.0.0"
+  }
+}

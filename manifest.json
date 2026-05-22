@@ -1,0 +1,10 @@
+{
+  "id": "coramdeo-vault-rag",
+  "name": "Coramdeo Vault RAG",
+  "version": "1.0.0",
+  "minAppVersion": "1.0.0",
+  "description": "Coramdeo Vault의 노트를 AI로 검색하고 요약합니다.",
+  "author": "judah-shin",
+  "authorUrl": "https://github.com/judah-shin",
+  "isDesktopOnly": true
+}
