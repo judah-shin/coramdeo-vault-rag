@@ -1,0 +1,14 @@
+.modal:has(.rag-modal) {
+  width: min(820px, 92vw) !important;
+  max-width: min(820px, 92vw) !important;
+}
+
+.rag-modal {
+  padding: 0 4px;
+}
+
+.rag-modal .rag-results {
+  max-height: 68vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}

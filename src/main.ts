@@ -1,5 +1,5 @@
 // Coramdeo Vault RAG 플러그인 메인 진입점
-import { App, Plugin, PluginSettingTab, Setting, Notice, Modal } from "obsidian";
+import { App, Plugin, PluginSettingTab, Setting, Notice, Modal, TFile } from "obsidian";
 
 interface RAGPluginSettings {
   serverUrl: string;
@@ -62,6 +62,10 @@ class SearchModal extends Modal {
   }
 
   onOpen() {
+    // 모달 너비 직접 설정
+    this.modalEl.style.width = "min(820px, 92vw)";
+    this.modalEl.style.maxWidth = "min(820px, 92vw)";
+
     const { contentEl } = this;
     contentEl.empty();
     contentEl.addClass("rag-modal");
@@ -77,14 +81,16 @@ class SearchModal extends Modal {
     inputEl.style.padding = "8px";
     inputEl.style.marginBottom = "8px";
     inputEl.style.fontSize = "16px";
+    inputEl.style.boxSizing = "border-box";
 
     // 검색 버튼
     const btnEl = contentEl.createEl("button", { text: "검색" });
     btnEl.style.marginBottom = "16px";
     btnEl.style.padding = "8px 16px";
 
-    // 결과 영역
+    // 결과 영역 (스크롤 가능)
     const resultEl = contentEl.createEl("div");
+    resultEl.addClass("rag-results");
 
     const doSearch = async () => {
       this.query = inputEl.value.trim();
@@ -136,18 +142,24 @@ class SearchModal extends Modal {
       return;
     }
 
-    // AI 요약이 있으면 표시
+    // AI 요약 — 전체 내용 표시
     if (data.summary) {
       const summaryBox = container.createEl("div");
       summaryBox.style.background = "var(--background-secondary)";
       summaryBox.style.padding = "12px";
       summaryBox.style.borderRadius = "8px";
-      summaryBox.style.marginBottom = "12px";
-      summaryBox.createEl("strong", { text: "🤖 AI 요약" });
-      summaryBox.createEl("p", { text: data.summary });
+      summaryBox.style.marginBottom = "16px";
+      summaryBox.createEl("strong", { text: "🤖 AI 취합 요약" });
+      const summaryText = summaryBox.createEl("div");
+      summaryText.style.whiteSpace = "pre-wrap";
+      summaryText.style.marginTop = "8px";
+      summaryText.style.fontSize = "14px";
+      summaryText.style.lineHeight = "1.6";
+      summaryText.innerText = data.summary;
     }
 
-    container.createEl("strong", { text: `📄 관련 노트 ${data.results.length}개` });
+    // 관련 노트 목록
+    container.createEl("strong", { text: `📄 관련 노트 ${data.results.length}개 (유사도 50% 이상)` });
 
     data.results.forEach((result: any, index: number) => {
       const card = container.createEl("div");
@@ -156,13 +168,88 @@ class SearchModal extends Modal {
       card.style.padding = "10px";
       card.style.marginTop = "8px";
 
-      card.createEl("strong", { text: `${index + 1}. ${result.file || "알 수 없는 파일"}` });
-      card.createEl("p", { text: result.content || "" });
-
+      const header = card.createEl("div");
+      header.style.display = "flex";
+      header.style.justifyContent = "space-between";
+      header.style.marginBottom = "4px";
+      header.createEl("strong", { text: `${index + 1}. ${result.file || "알 수 없는 파일"}` });
       if (result.score !== undefined) {
-        card.createEl("small", { text: `유사도: ${(result.score * 100).toFixed(1)}%` });
+        const badge = header.createEl("span", { text: `${(result.score * 100).toFixed(1)}%` });
+        badge.style.color = "var(--text-accent)";
+        badge.style.fontSize = "12px";
       }
+      card.createEl("p", { text: result.content || "" });
     });
+
+    // 파일 저장 버튼
+    const saveBtn = container.createEl("button", { text: "📝 파일로 저장" });
+    saveBtn.style.marginTop = "16px";
+    saveBtn.style.padding = "10px 16px";
+    saveBtn.style.width = "100%";
+    saveBtn.style.cursor = "pointer";
+    saveBtn.addEventListener("click", () => this.saveResultsToVault(data));
+  }
+
+  async saveResultsToVault(data: any) {
+    const today = new Date().toISOString().slice(0, 10);
+    const safeQuery = this.query.replace(/[\\/:*?"<>|]/g, "_");
+    const fileName = `${today} ${safeQuery}.md`;
+    const folderPath = "600 READING/670 옵시디언 취합 자료";
+    const filePath = `${folderPath}/${fileName}`;
+
+    // AI 생성 태그 (서버에서 받은 10개 + 기본 태그)
+    const aiTags: string[] = Array.isArray(data.tags) ? data.tags : [];
+    const allTags = ["취합자료", ...aiTags].join(", ");
+
+    // 관련 노트 목록 (AI 요약 제외)
+    const resultsText = (data.results as any[])
+      .map((r: any, i: number) => {
+        const score = r.score !== undefined ? ` (유사도: ${(r.score * 100).toFixed(1)}%)` : "";
+        return `### ${i + 1}. ${r.file || "알 수 없는 파일"}${score}\n\n${r.content || ""}`;
+      })
+      .join("\n\n---\n\n");
+
+    const content = `---
+title: "${this.query}"
+date: ${today}
+tags: [${allTags}]
+---
+
+## 📄 관련 노트
+
+${resultsText}
+`;
+
+    try {
+      // 폴더 확인 — adapter.exists 대신 getAbstractFileByPath 사용 (더 신뢰성 높음)
+      if (!this.app.vault.getAbstractFileByPath(folderPath)) {
+        try {
+          await this.app.vault.createFolder(folderPath);
+        } catch (_) {
+          // 이미 존재하는 경우 무시
+        }
+      }
+
+      // 파일 생성 또는 덮어쓰기
+      const existing = this.app.vault.getAbstractFileByPath(filePath);
+      let savedFile: TFile;
+      if (existing instanceof TFile) {
+        await this.app.vault.modify(existing, content);
+        savedFile = existing;
+      } else {
+        savedFile = await this.app.vault.create(filePath, content);
+      }
+
+      new Notice(`✅ 저장 완료: ${fileName}`);
+
+      // 파일 열기 후 모달 닫기
+      const leaf = this.app.workspace.getLeaf(false);
+      if (leaf) await leaf.openFile(savedFile);
+      this.close();
+    } catch (e) {
+      console.error("RAG 저장 오류:", e);
+      new Notice(`❌ 저장 실패: ${e}`);
+    }
   }
 
   onClose() {
