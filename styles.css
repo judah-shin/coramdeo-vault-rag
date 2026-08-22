@@ -1,14 +1,70 @@
 .modal:has(.rag-modal) {
   width: min(820px, 92vw) !important;
   max-width: min(820px, 92vw) !important;
+  border-radius: 12px !important;
 }
 
 .rag-modal {
-  padding: 0 4px;
+  padding: 8px 12px;
+}
+
+.rag-modal h2 {
+  font-family: 'Outfit', 'Georgia', serif;
+  color: var(--text-title);
+  border-bottom: 2px solid #d4af37; /* 은은한 성막 Gold 라인 */
+  padding-bottom: 8px;
+  margin-bottom: 16px;
+}
+
+.rag-modal input[type="text"] {
+  border: 1px solid var(--background-modifier-border);
+  border-radius: 6px;
+  background-color: var(--background-primary);
+  color: var(--text-normal);
+  transition: border-color 0.2s ease;
+}
+
+.rag-modal input[type="text"]:focus {
+  border-color: #d4af37 !important;
+  outline: none;
 }
 
 .rag-modal .rag-results {
-  max-height: 68vh;
+  max-height: 52vh;
   overflow-y: auto;
-  padding-right: 4px;
+  padding-right: 8px;
+  margin-bottom: 12px;
+}
+
+/* 하단 고정 영역 */
+.rag-modal .rag-action {
+  padding-top: 12px;
+  border-top: 1px solid var(--background-modifier-border);
+}
+
+/* 저장 버튼 디자인 - Deep Navy 배경, Warm Gold 테두리, Ivory 텍스트 */
+.rag-modal .rag-save-btn {
+  background-color: #1b2e46 !important; /* Deep Navy */
+  color: #f7f5f0 !important; /* Ivory/Cream */
+  border: 1px solid #d4af37 !important; /* Warm Gold */
+  border-radius: 6px !important;
+  padding: 12px 20px !important;
+  width: 100% !important;
+  font-size: 14px !important;
+  font-weight: 600 !important;
+  cursor: pointer;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 8px;
+  transition: all 0.2s ease-in-out !important;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+}
+
+.rag-modal .rag-save-btn:hover {
+  background-color: #d4af37 !important; /* Warm Gold */
+  color: #1b2e46 !important; /* Deep Navy */
+  border-color: #1b2e46 !important;
+  transform: translateY(-1px);
+  box-shadow: 0 4px 12px rgba(212, 175, 55, 0.25);
 }

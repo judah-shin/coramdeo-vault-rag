@@ -1,25 +1,38 @@
 // Coramdeo Vault RAG 플러그인 메인 진입점
-import { App, Plugin, PluginSettingTab, Setting, Notice, Modal, TFile } from "obsidian";
+import { App, Plugin, PluginSettingTab, Setting, Notice, Modal, TFile, requestUrl, MarkdownRenderer } from "obsidian";
 
 interface RAGPluginSettings {
   serverUrl: string;
   resultCount: number;
+  autoStartServer: boolean;
+  pythonPath: string;
+  vaultRagPath: string;
 }
 
 const DEFAULT_SETTINGS: RAGPluginSettings = {
   serverUrl: "http://localhost:8000",
   resultCount: 5,
+  autoStartServer: true,
+  pythonPath: "python",
+  vaultRagPath: "T:\\Antigravity\\vault_rag",
 };
 
 export default class CoramdeoRAGPlugin extends Plugin {
   settings: RAGPluginSettings;
+  private serverStarting = false;
+  private serverProcess: any = null;
 
   async onload() {
     await this.loadSettings();
 
+    if (this.settings.autoStartServer) {
+      // 약간 지연 후 시작 (Obsidian UI 로딩 완료 대기)
+      setTimeout(() => this.startServerIfNeeded(), 2000);
+    }
+
     // 리본 아이콘 추가
     this.addRibbonIcon("search", "Coramdeo RAG 검색", () => {
-      new SearchModal(this.app, this.settings).open();
+      new SearchModal(this.app, this).open();
     });
 
     // 커맨드 팔레트 명령 추가
@@ -27,8 +40,14 @@ export default class CoramdeoRAGPlugin extends Plugin {
       id: "open-rag-search",
       name: "Vault RAG 검색 열기",
       callback: () => {
-        new SearchModal(this.app, this.settings).open();
+        new SearchModal(this.app, this).open();
       },
+    });
+
+    this.addCommand({
+      id: "start-rag-server",
+      name: "RAG 서버 수동 시작",
+      callback: () => this.startServerIfNeeded(),
     });
 
     // 설정 탭 추가
@@ -39,6 +58,87 @@ export default class CoramdeoRAGPlugin extends Plugin {
 
   onunload() {
     console.log("Coramdeo Vault RAG 플러그인 종료");
+    if (this.serverProcess && this.serverProcess.pid) {
+      console.log("Coramdeo RAG: 서버 프로세스 종료 중 (PID:", this.serverProcess.pid, ")");
+      try {
+        const { exec } = require("child_process");
+        // Windows 환경에서 프로세스 트리와 함께 확실히 종료
+        exec(`taskkill /F /PID ${this.serverProcess.pid}`, (err: any) => {
+          if (err) {
+            console.error("Coramdeo RAG: taskkill 실패, 일반 kill 시도:", err);
+            try {
+              process.kill(this.serverProcess.pid);
+            } catch (_) {}
+          } else {
+            console.log("Coramdeo RAG: 서버 프로세스 종료 완료");
+          }
+        });
+      } catch (e) {
+        console.error("Coramdeo RAG: 프로세스 종료 처리 중 예외 발생:", e);
+      }
+    }
+  }
+
+  async startServerIfNeeded() {
+    if (this.serverStarting) return;
+
+    // 이미 실행 중인지 확인
+    try {
+      const res = await requestUrl({ url: `${this.settings.serverUrl}/` });
+      if (res.status === 200) {
+        console.log("Coramdeo RAG: 서버가 이미 실행 중입니다.");
+        new Notice("✅ Coramdeo RAG 서버 실행 중");
+        return;
+      }
+    } catch {
+      // 서버 미실행 → 시작 진행
+    }
+
+    this.serverStarting = true;
+    new Notice("🚀 Coramdeo RAG 서버 시작 중... (모델 로딩 30~60초 소요)");
+
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-var-requires
+      const { spawn } = require("child_process");
+      const proc = spawn(
+        this.settings.pythonPath,
+        ["-m", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8000"],
+        {
+          cwd: this.settings.vaultRagPath,
+          detached: true,
+          windowsHide: true,
+          stdio: "ignore",
+        }
+      );
+      this.serverProcess = proc;
+      proc.unref();
+      console.log("Coramdeo RAG: 서버 프로세스 시작됨 (PID:", proc.pid, ")");
+
+      // 서버가 준비될 때까지 폴링 (최대 90초)
+      this.pollUntilReady();
+    } catch (e) {
+      new Notice("❌ RAG 서버 시작 실패. 설정에서 Python 경로를 확인해 주세요.");
+      console.error("Coramdeo RAG: 서버 시작 오류:", e);
+      this.serverStarting = false;
+    }
+  }
+
+  private async pollUntilReady(maxAttempts = 30, intervalMs = 3000) {
+    for (let i = 0; i < maxAttempts; i++) {
+      await new Promise((r) => setTimeout(r, intervalMs));
+      try {
+        const res = await requestUrl({ url: `${this.settings.serverUrl}/` });
+        if (res.status === 200) {
+          new Notice("✅ Coramdeo RAG 서버 준비 완료! 검색할 수 있습니다.");
+          this.serverStarting = false;
+          return;
+        }
+      } catch {
+        // 아직 준비 중
+      }
+    }
+    new Notice("⚠️ 서버 응답이 없습니다. Python 경로와 서버 폴더 설정을 확인해 주세요.");
+    this.serverStarting = false;
   }
 
   async loadSettings() {
@@ -52,13 +152,18 @@ export default class CoramdeoRAGPlugin extends Plugin {
 
 // 검색 모달
 class SearchModal extends Modal {
-  settings: RAGPluginSettings;
+  plugin: CoramdeoRAGPlugin;
   query: string = "";
   results: any[] = [];
+  actionEl: HTMLElement;
 
-  constructor(app: App, settings: RAGPluginSettings) {
+  constructor(app: App, plugin: CoramdeoRAGPlugin) {
     super(app);
-    this.settings = settings;
+    this.plugin = plugin;
+  }
+
+  get settings() {
+    return this.plugin.settings;
   }
 
   onOpen() {
@@ -92,6 +197,10 @@ class SearchModal extends Modal {
     const resultEl = contentEl.createEl("div");
     resultEl.addClass("rag-results");
 
+    // 하단 액션 영역 (저장 버튼 고정 영역)
+    this.actionEl = contentEl.createEl("div");
+    this.actionEl.addClass("rag-action");
+
     const doSearch = async () => {
       this.query = inputEl.value.trim();
       if (!this.query) {
@@ -100,28 +209,47 @@ class SearchModal extends Modal {
       }
 
       resultEl.empty();
+      this.actionEl.empty();
       resultEl.createEl("p", { text: "검색 중..." });
 
       try {
-        const response = await fetch(`${this.settings.serverUrl}/search`, {
+        const response = await requestUrl({
+          url: `${this.settings.serverUrl}/search`,
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             query: this.query,
             n_results: this.settings.resultCount,
           }),
+          throw: false,
         });
 
-        if (!response.ok) {
+        if (response.status !== 200) {
           throw new Error(`서버 오류: ${response.status}`);
         }
 
-        const data = await response.json();
-        this.renderResults(resultEl, data);
+        const data = response.json;
+        await this.renderResults(resultEl, data);
       } catch (e) {
         resultEl.empty();
+        this.actionEl.empty();
+
+        resultEl.createEl("p", { text: "❌ 서버에 연결할 수 없습니다." });
         resultEl.createEl("p", {
-          text: `❌ 서버 연결 실패. Python 서버가 실행 중인지 확인하세요. (${this.settings.serverUrl})`,
+          text: `주소: ${this.settings.serverUrl}`,
+        }).style.color = "var(--text-muted)";
+
+        const btnRow = resultEl.createEl("div");
+        btnRow.style.display = "flex";
+        btnRow.style.gap = "8px";
+        btnRow.style.marginTop = "12px";
+
+        const retryBtn = btnRow.createEl("button", { text: "🔄 다시 시도" });
+        retryBtn.addEventListener("click", doSearch);
+
+        const startBtn = btnRow.createEl("button", { text: "🚀 서버 시작" });
+        startBtn.addEventListener("click", () => {
+          this.plugin.startServerIfNeeded();
         });
       }
     };
@@ -134,28 +262,38 @@ class SearchModal extends Modal {
     inputEl.focus();
   }
 
-  renderResults(container: HTMLElement, data: any) {
+  async renderResults(container: HTMLElement, data: any) {
     container.empty();
+    this.actionEl.empty();
 
     if (!data.results || data.results.length === 0) {
       container.createEl("p", { text: "검색 결과가 없습니다." });
       return;
     }
 
-    // AI 요약 — 전체 내용 표시
+    // AI 요약 — 마크다운 렌더링
+    const summaryBox = container.createEl("div");
+    summaryBox.style.background = "var(--background-secondary)";
+    summaryBox.style.padding = "12px 16px";
+    summaryBox.style.borderRadius = "8px";
+    summaryBox.style.marginBottom = "16px";
+    summaryBox.createEl("strong", { text: "🤖 AI 취합 요약" });
+    const summaryText = summaryBox.createEl("div");
+    summaryText.style.marginTop = "8px";
+    summaryText.style.fontSize = "14px";
+    summaryText.style.lineHeight = "1.7";
     if (data.summary) {
-      const summaryBox = container.createEl("div");
-      summaryBox.style.background = "var(--background-secondary)";
-      summaryBox.style.padding = "12px";
-      summaryBox.style.borderRadius = "8px";
-      summaryBox.style.marginBottom = "16px";
-      summaryBox.createEl("strong", { text: "🤖 AI 취합 요약" });
-      const summaryText = summaryBox.createEl("div");
-      summaryText.style.whiteSpace = "pre-wrap";
-      summaryText.style.marginTop = "8px";
-      summaryText.style.fontSize = "14px";
-      summaryText.style.lineHeight = "1.6";
-      summaryText.innerText = data.summary;
+      await MarkdownRenderer.render(
+        this.app,
+        data.summary,
+        summaryText,
+        "/",
+        this.plugin
+      );
+    } else {
+      summaryText.createEl("p", { text: "요약을 생성하지 못했습니다. Ollama 서버 상태를 확인해 주세요." });
+      summaryText.style.color = "var(--text-muted)";
+      summaryText.style.fontStyle = "italic";
     }
 
     // 관련 노트 목록
@@ -181,12 +319,9 @@ class SearchModal extends Modal {
       card.createEl("p", { text: result.content || "" });
     });
 
-    // 파일 저장 버튼
-    const saveBtn = container.createEl("button", { text: "📝 파일로 저장" });
-    saveBtn.style.marginTop = "16px";
-    saveBtn.style.padding = "10px 16px";
-    saveBtn.style.width = "100%";
-    saveBtn.style.cursor = "pointer";
+    // 파일 저장 버튼 (하단 고정 영역에 렌더링)
+    const saveBtn = this.actionEl.createEl("button", { text: "📝 파일로 저장" });
+    saveBtn.addClass("rag-save-btn");
     saveBtn.addEventListener("click", () => this.saveResultsToVault(data));
   }
 
@@ -197,27 +332,119 @@ class SearchModal extends Modal {
     const folderPath = "600 READING/670 옵시디언 취합 자료";
     const filePath = `${folderPath}/${fileName}`;
 
-    // AI 생성 태그 (서버에서 받은 10개 + 기본 태그)
-    const aiTags: string[] = Array.isArray(data.tags) ? data.tags : [];
-    const allTags = ["취합자료", ...aiTags].join(", ");
+    // 1. 관련 파일 수 계산 및 고유 링크 조립
+    const seenTitles = new Set<string>();
+    const sourceLinks: string[] = [];
+    (data.results as any[]).forEach((item) => {
+      const title = item.file || "알 수 없는 파일";
+      if (!seenTitles.has(title)) {
+        seenTitles.add(title);
+        const name = title.includes("/") || title.includes("\\") 
+          ? title.split(/[/\\]/).pop()?.replace(/\.md$/, "") || title
+          : title.replace(/\.md$/, "");
+        sourceLinks.push(`[[${name}]]`);
+      }
+    });
 
-    // 관련 노트 목록 (AI 요약 제외)
-    const resultsText = (data.results as any[])
-      .map((r: any, i: number) => {
-        const score = r.score !== undefined ? ` (유사도: ${(r.score * 100).toFixed(1)}%)` : "";
-        return `### ${i + 1}. ${r.file || "알 수 없는 파일"}${score}\n\n${r.content || ""}`;
-      })
-      .join("\n\n---\n\n");
+    // 2. AI 생성 태그 구성 (줄바꿈·불릿 등 YAML 파괴 문자 제거)
+    const rawAiTags: string[] = Array.isArray(data.tags) ? data.tags : [];
+    const aiTags = rawAiTags
+      .flatMap((t: string) => (typeof t === "string" ? t.split(/\n/) : []))
+      .map((t: string) => t.replace(/^[\s\-•🏷#\d.]+/, "").trim())
+      .filter((t: string) => t.length > 0)
+      .slice(0, 10);
+    const allTagsList = ["취합자료", "AI생성", ...aiTags];
+    const tagsYaml = allTagsList.map((t) => `  - ${t}`).join("\n");
 
+    // 3. 관련 자료 목록 테이블 행 구성
+    let resultsTableRows = "";
+    (data.results as any[]).forEach((item, index) => {
+      const title = item.file || "알 수 없는 파일";
+      const name = title.includes("/") || title.includes("\\") 
+        ? title.split(/[/\\]/).pop()?.replace(/\.md$/, "") || title
+        : title.replace(/\.md$/, "");
+      const relevance = item.score !== undefined ? `${(item.score * 100).toFixed(1)}%` : "0.0%";
+      resultsTableRows += `| ${index + 1} | [[${name}]] | ${relevance} |\n`;
+    });
+
+    // 4. 원문 발췌 구성 (최대 8개로 제한)
+    let excerptsText = "";
+    const seenForExcerpt = new Set<string>();
+    let excerptCount = 0;
+    for (const item of (data.results as any[])) {
+      const title = item.file || "알 수 없는 파일";
+      if (seenForExcerpt.has(title)) continue;
+      seenForExcerpt.add(title);
+      
+      const name = title.includes("/") || title.includes("\\") 
+        ? title.split(/[/\\]/).pop()?.replace(/\.md$/, "") || title
+        : title.replace(/\.md$/, "");
+        
+      const excerpt = (item.content || "").slice(0, 300).trim().replace(/\n/g, " ");
+      excerptsText += `### [[${name}]]\n\n> ${excerpt}…\n\n`;
+      
+      excerptCount++;
+      if (excerptCount >= 8) break;
+    }
+
+    // 5. 검색 일시 및 푸터 시간 포맷팅
+    const now = new Date();
+    const formattedDateTime = `${now.getFullYear()}년 ${String(now.getMonth() + 1).padStart(2, "0")}월 ${String(now.getDate()).padStart(2, "0")}일 ${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const formattedFooterTime = `${now.getFullYear()}년 ${String(now.getMonth() + 1).padStart(2, "0")}월 ${String(now.getDate()).padStart(2, "0")}일 ${String(now.getHours()).padStart(2, "0")}시 ${String(now.getMinutes()).padStart(2, "0")}분`;
+
+    // 6. 요약 모델 정보
+    const summaryModel = "gravity-fast:latest";
+
+    // 7. 전체 마크다운 내용 조립 (search.py의 양식과 100% 동일화)
     const content = `---
-title: "${this.query}"
+title: "${this.query} — 취합 자료"
 date: ${today}
-tags: [${allTags}]
+type: 취합자료
+검색어: "${this.query}"
+관련파일수: ${seenTitles.size}
+tags:
+${tagsYaml}
 ---
 
-## 📄 관련 노트
+# ${this.query} — 취합 자료
 
-${resultsText}
+---
+
+## 📊 검색 정보
+
+| 항목 | 내용 |
+|------|------|
+| 검색어 | ${this.query} |
+| 검색 일시 | ${formattedDateTime} |
+| 관련 파일 수 | ${seenTitles.size}개 |
+| 분석 청크 수 | ${(data.results as any[]).length}개 |
+| 요약 모델 | Ollama (${summaryModel}) |
+
+---
+
+## 🤖 AI 취합 요약
+
+${data.summary || "요약 내용이 없습니다."}
+
+---
+
+## 📚 관련 자료 목록
+
+| 순위 | 노트 | 관련도 |
+|------|------|--------|
+${resultsTableRows}
+---
+
+## 📝 원문 발췌
+
+${excerptsText}---
+
+## 🔗 출처 링크
+
+${sourceLinks.join(" · ")}
+
+---
+*${formattedFooterTime} 자동 생성 (Ollama ${summaryModel})*
 `;
 
     try {
@@ -271,6 +498,8 @@ class RAGSettingTab extends PluginSettingTab {
     containerEl.empty();
     containerEl.createEl("h2", { text: "Coramdeo Vault RAG 설정" });
 
+    containerEl.createEl("h3", { text: "서버 연결" });
+
     new Setting(containerEl)
       .setName("서버 주소")
       .setDesc("Python FastAPI 서버 주소 (기본값: http://localhost:8000)")
@@ -295,6 +524,55 @@ class RAGSettingTab extends PluginSettingTab {
             this.plugin.settings.resultCount = value;
             await this.plugin.saveSettings();
           })
+      );
+
+    containerEl.createEl("h3", { text: "자동 서버 시작" });
+
+    new Setting(containerEl)
+      .setName("옵시디언 시작 시 서버 자동 실행")
+      .setDesc("옵시디언이 켜질 때 RAG 서버를 자동으로 시작합니다.")
+      .addToggle((toggle) =>
+        toggle
+          .setValue(this.plugin.settings.autoStartServer)
+          .onChange(async (value) => {
+            this.plugin.settings.autoStartServer = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("Python 경로")
+      .setDesc("Python 실행 파일 경로 (예: python, python3, C:\\Python312\\python.exe)")
+      .addText((text) =>
+        text
+          .setPlaceholder("python")
+          .setValue(this.plugin.settings.pythonPath)
+          .onChange(async (value) => {
+            this.plugin.settings.pythonPath = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("서버 스크립트 폴더 경로")
+      .setDesc("vault_rag 폴더 경로 — server.py가 있는 폴더")
+      .addText((text) =>
+        text
+          .setPlaceholder("T:\\Antigravity\\vault_rag")
+          .setValue(this.plugin.settings.vaultRagPath)
+          .onChange(async (value) => {
+            this.plugin.settings.vaultRagPath = value;
+            await this.plugin.saveSettings();
+          })
+      );
+
+    new Setting(containerEl)
+      .setName("수동 서버 시작")
+      .setDesc("지금 즉시 서버를 시작합니다.")
+      .addButton((btn) =>
+        btn
+          .setButtonText("서버 시작")
+          .onClick(() => this.plugin.startServerIfNeeded())
       );
   }
 }

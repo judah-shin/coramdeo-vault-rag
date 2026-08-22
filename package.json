@@ -5,7 +5,8 @@
   "main": "main.js",
   "scripts": {
     "dev": "node esbuild.config.mjs",
-    "build": "node esbuild.config.mjs production"
+    "build": "node esbuild.config.mjs production && npm run deploy",
+    "deploy": "xcopy /y main.js \"C:\\Users\\user\\iCloudDrive\\iCloud~md~obsidian\\Coramdeo\\.obsidian\\plugins\\coramdeo-vault-rag\\\" && xcopy /y styles.css \"C:\\Users\\user\\iCloudDrive\\iCloud~md~obsidian\\Coramdeo\\.obsidian\\plugins\\coramdeo-vault-rag\\\" && xcopy /y manifest.json \"C:\\Users\\user\\iCloudDrive\\iCloud~md~obsidian\\Coramdeo\\.obsidian\\plugins\\coramdeo-vault-rag\\\""
   },
   "devDependencies": {
     "@types/node": "^22.0.0",
